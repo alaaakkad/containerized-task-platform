@@ -1,34 +1,49 @@
 from fastapi import FastAPI
-import os
 import redis
 import psycopg2
+import os
 
-app = FastAPI()
+app = FastAPI(title="Pro Containerized Task Platform API")
 
-# Connect to Redis using the service name from Docker Compose
-cache = redis.Redis(host='cache_redis', port=6379, decode_responses=True)
+# Fetch environment variables injected by Docker with default fallbacks
+REDIS_HOST = os.getenv("REDIS_HOST", "redis")
+DB_HOST = os.getenv("DB_HOST", "postgres")
+DB_NAME = os.getenv("DB_NAME", "app_db")
+DB_USER = os.getenv("DB_USER", "app_user")
+DB_PASS = os.getenv("DB_PASSWORD", "app_pass")
 
 @app.get("/")
 def read_root():
-    # 1. Increment the visit counter in Redis cache
-    visits = cache.incr("counter")
-    
-    # 2. Test the connection to PostgreSQL using credentials from .env
-    db_status = "Success and Connected ✅"
+    return {"message": "Welcome to the Production-Grade Task Platform"}
+
+# Dynamic health check endpoint leveraged by Docker orchestration
+@app.get("/healthz")
+def health_check():
+    redis_status = "Unhealthy"
+    db_status = "Unhealthy"
+
+    # 1. Test Redis connectivity with a strict 2-second timeout
+    try:
+        r = redis.Redis(host=REDIS_HOST, port=6379, socket_connect_timeout=2)
+        if r.ping():
+            redis_status = "Healthy"
+    except Exception:
+        pass
+
+    # 2. Test PostgreSQL connectivity with a strict 2-second timeout
     try:
         conn = psycopg2.connect(
-            host="postgres_db",
-            database=os.getenv("POSTGRES_DB"),
-            user=os.getenv("POSTGRES_USER"),
-            password=os.getenv("POSTGRES_PASSWORD")
+            host=DB_HOST, database=DB_NAME, user=DB_USER, password=DB_PASS, connect_timeout=2
         )
         conn.close()
-    except Exception as e:
-        db_status = f"Failed ❌ (Reason: {e})"
+        db_status = "Healthy"
+    except Exception:
+        pass
 
-    return {
-        "message": "Welcome to the Distributed Task Analytics System!",
-        "visit_count": f"This page has been visited {visits} times.",
-        "database_connection": db_status
-    }
+    # If all internal dependencies are functional, return HTTP 200 OK
+    if redis_status == "Healthy" and db_status == "Healthy":
+        return {"status": "OK", "redis": redis_status, "database": db_status}
+    
+    # If any backend service is down, return HTTP 500 to alert Docker engine
+    return {"status": "Degraded", "redis": redis_status, "database": db_status}, 500
 
